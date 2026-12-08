@@ -7,10 +7,32 @@ enum Theme {
     static let hairline = Color.primary.opacity(0.08)
 }
 
+enum ListMode: String {
+    case top5, all
+
+    var title: String {
+        switch self {
+        case .top5: return "前 5"
+        case .all: return "全部"
+        }
+    }
+}
+
 struct PopoverView: View {
     @ObservedObject var monitor: SpeedMonitor
+    @AppStorage("listMode") private var modeRaw = ListMode.top5.rawValue
 
-    private let rowSlots = 5
+    private let rowHeight: CGFloat = 36
+    private let visibleSlots = 5
+
+    private var mode: ListMode { ListMode(rawValue: modeRaw) ?? .top5 }
+
+    private var rows: [AppRate] {
+        switch mode {
+        case .top5: return Array(monitor.recentApps.prefix(visibleSlots))
+        case .all: return monitor.recentApps
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -20,7 +42,7 @@ struct PopoverView: View {
             divider
             footer
         }
-        .frame(width: 330)
+        .frame(width: 336)
         .background(Color(nsColor: .windowBackgroundColor).opacity(0.001))
     }
 
@@ -63,14 +85,18 @@ struct PopoverView: View {
         }
     }
 
-    // MARK: 应用排行
+    // MARK: 应用列表
 
     private var appSection: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
-                Text("网络使用最高的应用")
+                // 固定宽度，避免「全部」模式下计数变宽把分段按钮推走
+                Text(mode == .all ? "网络活动（\(monitor.recentApps.count)）" : "网络活动")
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(Theme.dim)
+                    .lineLimit(1)
+                    .frame(width: 108, alignment: .leading)
+                modeSwitch
                 Spacer(minLength: 4)
                 Text("↓下载")
                     .font(.system(size: 9.5))
@@ -80,25 +106,67 @@ struct PopoverView: View {
                     .foregroundStyle(Theme.up.opacity(0.85))
             }
             .padding(.horizontal, 16)
-            .padding(.top, 10)
-            .padding(.bottom, 4)
+            .padding(.top, 9)
+            .padding(.bottom, 3)
 
-            VStack(spacing: 0) {
-                ForEach(0..<rowSlots, id: \.self) { index in
-                    if index < rows.count {
-                        appRow(rows[index])
-                    } else {
-                        emptyRow
-                    }
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 8)
+            list
+                .padding(.horizontal, 10)
+                .padding(.bottom, 8)
         }
     }
 
-    private var rows: [AppRate] {
-        Array(monitor.topApps.prefix(rowSlots))
+    /// 用分段切换而不是 NSMenu：popover 弹出 NSMenu 时会被系统判成「点击外部」而关闭
+    private var modeSwitch: some View {
+        HStack(spacing: 2) {
+            segment(.top5, title: "前 5")
+            segment(.all, title: "全部")
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(Theme.hairline)
+        )
+        .fixedSize()
+    }
+
+    private func segment(_ target: ListMode, title: String) -> some View {
+        let active = mode == target
+        return Button {
+            modeRaw = target.rawValue
+        } label: {
+            Text(title)
+                .font(.system(size: 9.5, weight: active ? .semibold : .regular))
+                .foregroundStyle(active ? Color.primary : Theme.dim)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(
+                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                        .fill(active ? Color(nsColor: .controlBackgroundColor) : Color.clear)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var list: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            LazyVStack(spacing: 0) {
+                if rows.isEmpty {
+                    emptyRow
+                } else {
+                    ForEach(rows) { app in
+                        appRow(app)
+                    }
+                    if mode == .top5 {
+                        let filler = max(0, visibleSlots - rows.count)
+                        ForEach(0..<filler, id: \.self) { _ in
+                            emptyRow
+                        }
+                    }
+                }
+            }
+        }
+        .frame(height: rowHeight * CGFloat(visibleSlots))
     }
 
     private var peak: Double {
@@ -114,26 +182,38 @@ struct PopoverView: View {
                 .frame(width: 22, height: 22)
 
             VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 0) {
+                HStack(spacing: 4) {
                     Text(info.name)
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                        .truncationMode(.middle)
+                        .truncationMode(.tail)
+                    if app.hasPid {
+                        Text("\(app.pid)")
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(Theme.dim.opacity(0.65))
+                    }
                     Spacer(minLength: 6)
-                    Text("↓\(Fmt.short(app.down))")
-                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(Theme.down)
-                    Text("  ↑\(Fmt.short(app.up))")
-                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(Theme.up)
+                    rateText(app)
                 }
                 bar(ratio: ratio)
             }
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 5)
-        .frame(height: 36)
+        .frame(height: rowHeight)
+    }
+
+    private func rateText(_ app: AppRate) -> some View {
+        HStack(spacing: 0) {
+            Text("↓\(Fmt.short(app.down))")
+                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(app.down >= 1 ? Theme.down : Theme.dim.opacity(0.55))
+            Text("  ↑\(Fmt.short(app.up))")
+                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(app.up >= 1 ? Theme.up : Theme.dim.opacity(0.55))
+        }
+        .fixedSize()
     }
 
     private func iconView(_ info: AppIcons.Info) -> some View {
@@ -180,7 +260,7 @@ struct PopoverView: View {
                             endPoint: .trailing
                         )
                     )
-                    .frame(width: max(2, geo.size.width * ratio))
+                    .frame(width: ratio > 0 ? max(2, geo.size.width * ratio) : 0)
             }
         }
         .frame(height: 3)
@@ -203,7 +283,7 @@ struct PopoverView: View {
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 5)
-        .frame(height: 36)
+        .frame(height: rowHeight)
         .opacity(monitor.perAppActive ? 0.9 : 0.6)
     }
 

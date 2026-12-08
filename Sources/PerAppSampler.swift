@@ -5,8 +5,11 @@ struct AppRate: Identifiable, Equatable {
     let name: String
     var down: Double
     var up: Double
-    var id: Int32 { pid }
+
+    /// 负数 pid 表示只在代理侧拿到的进程，用名字做稳定标识
+    var id: String { pid >= 0 ? "p\(pid)" : "n\(name)" }
     var total: Double { down + up }
+    var hasPid: Bool { pid >= 0 }
 }
 
 /// 用系统自带的 nettop 取每进程累计流量，自己做差分算速率。
@@ -25,6 +28,8 @@ final class PerAppSampler {
     private var smoothed: [Int32: (down: Double, up: Double)] = [:]
     private var lastAt: Date?
     private var missingTicks: [Int32: Int] = [:]
+    /// 规范化进程名 -> pid，用于给代理侧独有的进程补 pid
+    private var pidByName: [String: Int32] = [:]
 
     /// 指数滑动平均系数，越小越平稳
     private let alpha = 0.45
@@ -37,6 +42,26 @@ final class PerAppSampler {
         smoothed.removeAll()
         missingTicks.removeAll()
         lastAt = nil
+    }
+
+    /// 用进程名反查 pid。代理侧只给名字，没有 pid，
+    /// 但 nettop 的完整进程表里有（哪怕是 0 流量的行）。
+    func pid(matching name: String) -> Int32? {
+        let key = Self.normalize(name)
+        guard key.count >= 3 else { return nil }
+        if let direct = pidByName[key] { return direct }
+        for (candidate, pid) in pidByName where candidate.count >= 4 {
+            if candidate.hasPrefix(key) || key.hasPrefix(candidate) {
+                return pid
+            }
+        }
+        return nil
+    }
+
+    private static func normalize(_ name: String) -> String {
+        name.lowercased()
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: ".", with: "")
     }
 
     /// 同步采样一次。调用方应放在后台队列。
@@ -52,8 +77,12 @@ final class PerAppSampler {
         var current: [Int32: (rx: UInt64, tx: UInt64)] = [:]
         for row in rows {
             current[row.pid] = (row.rx, row.tx)
-            if names[row.pid] == nil, !row.name.isEmpty { names[row.pid] = row.name }
+            if !row.name.isEmpty {
+                names[row.pid] = row.name
+                pidByName[Self.normalize(row.name)] = row.pid
+            }
         }
+        if pidByName.count > 400 { pidByName.removeAll(keepingCapacity: true) }
 
         for (pid, cur) in current {
             missingTicks[pid] = nil

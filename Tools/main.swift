@@ -18,7 +18,7 @@ func buildPreview(scheme: ColorScheme) -> NSImage? {
     var pids = guiApps.map(\.processIdentifier)
     while pids.count < 5 { pids.append(pids.last ?? 1) }
 
-    monitor.topApps = [
+    monitor.recentApps = [
         AppRate(pid: pids[0], name: "Google Chrome", down: 8_640_000, up: 320_000),
         AppRate(pid: pids[1], name: "微信输入法", down: 2_180_000, up: 148_000),
         AppRate(pid: pids[2], name: "Warp", down: 1_120_000, up: 2_640_000),

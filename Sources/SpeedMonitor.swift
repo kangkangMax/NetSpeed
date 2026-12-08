@@ -10,11 +10,17 @@ final class SpeedMonitor: ObservableObject {
     @Published var upRate: Double = 0
     @Published var sessionDown: Double = 0
     @Published var sessionUp: Double = 0
-    @Published var topApps: [AppRate] = []
+    /// 最近 10 分钟有过网络活动的进程，按当前速率降序；速率为 0 的也保留
+    @Published var recentApps: [AppRate] = []
     @Published var perAppActive = false
 
     /// 状态栏文字更新回调（避免 SwiftUI 每秒驱动 NSStatusItem）
     var onTotals: ((Double, Double) -> Void)?
+
+    /// 活跃记录保留时长
+    static let activityWindow: TimeInterval = 600
+
+    private var activity: [String: (app: AppRate, at: Date)] = [:]
 
     private let interface = InterfaceSampler()
     private let perApp = PerAppSampler()
@@ -53,7 +59,6 @@ final class SpeedMonitor: ObservableObject {
             self?.clash.reset()
         }
         perAppActive = active
-        if !active { topApps = [] }
     }
 
     private func isPerAppActive() -> Bool {
@@ -86,11 +91,16 @@ final class SpeedMonitor: ObservableObject {
         lastAt = now
 
         let wantsApps = isPerAppActive()
-        var apps: [AppRate] = []
+        var live: [AppRate] = []
+        var recent: [AppRate] = []
         if wantsApps {
-            let direct = perApp.sample(topN: 24)
+            let direct = perApp.sample(topN: 32)
             let proxied = clash.sample()
-            apps = Self.merge(direct: direct, proxied: proxied, limit: 6)
+            live = Self.merge(direct: direct, proxied: proxied, limit: 32,
+                              pidLookup: { name in
+                                  perApp.pid(matching: name) ?? ProcessIndex.pid(matching: name)
+                              })
+            recent = trackActivity(live: live, now: now)
         }
 
         DispatchQueue.main.async { [weak self] in
@@ -99,9 +109,40 @@ final class SpeedMonitor: ObservableObject {
             self.upRate = up
             self.sessionDown += down
             self.sessionUp += up
-            if wantsApps { self.topApps = apps }
+            if wantsApps { self.recentApps = recent }
             self.onTotals?(down, up)
         }
+    }
+
+    /// 记录每个进程最后一次有流量的时刻，10 分钟内出现过的都留下来。
+    /// 当前还有流量的取实时值，已经停下来的速率显示 0。
+    private func trackActivity(live: [AppRate], now: Date) -> [AppRate] {
+        for app in live where app.total >= 1 {
+            activity[app.id] = (app, now)
+        }
+
+        let cutoff = now.addingTimeInterval(-Self.activityWindow)
+        activity = activity.filter { $0.value.at > cutoff }
+
+        var liveMap: [String: AppRate] = [:]
+        for app in live { liveMap[app.id] = app }
+
+        var merged: [(app: AppRate, at: Date)] = []
+        for (key, entry) in activity {
+            if let current = liveMap[key] {
+                merged.append((current, entry.at))
+            } else {
+                let idle = AppRate(pid: entry.app.pid, name: entry.app.name, down: 0, up: 0)
+                merged.append((idle, entry.at))
+            }
+        }
+
+        return merged
+            .sorted { lhs, rhs in
+                if lhs.app.total != rhs.app.total { return lhs.app.total > rhs.app.total }
+                return lhs.at > rhs.at
+            }
+            .map { $0.app }
     }
 
     // MARK: - 把代理内核的流量还给发起应用
@@ -109,7 +150,8 @@ final class SpeedMonitor: ObservableObject {
     /// nettop 的 external 视角只统计真实网卡：走代理的应用其 loopback 部分被排除，
     /// 全部记在代理内核名下。Clash 的 connections 接口补上「哪个应用」这层信息，
     /// 两边相加才是该应用的真实速率。
-    private static func merge(direct: [AppRate], proxied: ClashTraffic, limit: Int) -> [AppRate] {
+    private static func merge(direct: [AppRate], proxied: ClashTraffic, limit: Int,
+                              pidLookup: (String) -> Int32?) -> [AppRate] {
         guard proxied.available, !proxied.isEmpty else {
             return Array(direct.prefix(limit))
         }
@@ -147,9 +189,11 @@ final class SpeedMonitor: ObservableObject {
                                   down: rate.down, up: rate.up))
         }
 
-        // 3. 只在代理侧出现的进程：尝试用可执行文件路径找回 pid，好拿到应用图标
+        // 3. 只在代理侧出现的进程：先用可执行文件路径、再用进程名反查 pid，好拿到图标和 pid
         for item in unmatched where item.down + item.up >= 1 {
-            let pid = pidForExecutable(item.path) ?? Int32(-1 - merged.count)
+            let pid = pidForExecutable(item.path)
+                ?? pidLookup(item.name)
+                ?? Int32(-1 - merged.count)
             merged.append(AppRate(pid: pid, name: item.name,
                                   down: item.down, up: item.up))
         }
