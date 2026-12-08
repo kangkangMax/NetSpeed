@@ -12,6 +12,8 @@ struct ClashProcessRate {
 struct ClashTraffic {
     /// 进程名 -> 每秒速率
     var perProcess: [String: ClashProcessRate] = [:]
+    /// 进程名 -> 累计字节（跨采样累加，连接关闭也不丢）
+    var cumulative: [String: (down: Int64, up: Int64)] = [:]
     var totalDown: Double = 0
     var totalUp: Double = 0
     var available = false
@@ -40,11 +42,13 @@ final class ClashClient {
     private var endpoint: URL?
     private var secret: String?
     private var previous: [String: (down: Int64, up: Int64)] = [:]
+    /// 进程名 -> 累计字节，跨面板开关保留
+    private var cumulative: [String: (down: Int64, up: Int64)] = [:]
     private var lastAt: Date?
     private var lastFailure: Date?
     private var consecutiveFailures = 0
 
-    /// 关掉时不做任何网络请求
+    /// 关掉时不做任何网络请求。累计值故意保留，重新打开面板还能看到总量
     func reset() {
         previous.removeAll()
         lastAt = nil
@@ -104,6 +108,9 @@ final class ClashClient {
             entry.down += Double(deltaDown) / dt
             entry.up += Double(deltaUp) / dt
             per[name] = entry
+
+            let running = cumulative[name] ?? (0, 0)
+            cumulative[name] = (running.down + deltaDown, running.up + deltaUp)
         }
 
         previous = current
@@ -111,6 +118,7 @@ final class ClashClient {
         var traffic = ClashTraffic()
         traffic.available = true
         traffic.perProcess = per
+        traffic.cumulative = cumulative
         for (_, value) in per {
             traffic.totalDown += value.down
             traffic.totalUp += value.up

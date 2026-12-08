@@ -12,6 +12,8 @@ final class SpeedMonitor: ObservableObject {
     @Published var sessionUp: Double = 0
     /// 最近 10 分钟有过网络活动的进程，按当前速率降序；速率为 0 的也保留
     @Published var recentApps: [AppRate] = []
+    /// 累计流量排行（进程启动以来的收发字节）
+    @Published var totalApps: [AppRate] = []
     @Published var perAppActive = false
 
     /// 状态栏文字更新回调（避免 SwiftUI 每秒驱动 NSStatusItem）
@@ -93,14 +95,15 @@ final class SpeedMonitor: ObservableObject {
         let wantsApps = isPerAppActive()
         var live: [AppRate] = []
         var recent: [AppRate] = []
+        var totals: [AppRate] = []
         if wantsApps {
             let direct = perApp.sample(topN: 32)
             let proxied = clash.sample()
-            live = Self.merge(direct: direct, proxied: proxied, limit: 32,
-                              pidLookup: { name in
-                                  perApp.pid(matching: name) ?? ProcessIndex.pid(matching: name)
-                              })
+            live = merge(direct: direct, proxied: proxied, limit: 80)
             recent = trackActivity(live: live, now: now)
+            totals = live
+                .filter { $0.totalBytes > 0 }
+                .sorted { $0.totalBytes > $1.totalBytes }
         }
 
         DispatchQueue.main.async { [weak self] in
@@ -109,7 +112,10 @@ final class SpeedMonitor: ObservableObject {
             self.upRate = up
             self.sessionDown += down
             self.sessionUp += up
-            if wantsApps { self.recentApps = recent }
+            if wantsApps {
+                self.recentApps = recent
+                self.totalApps = totals
+            }
             self.onTotals?(down, up)
         }
     }
@@ -150,10 +156,13 @@ final class SpeedMonitor: ObservableObject {
     /// nettop 的 external 视角只统计真实网卡：走代理的应用其 loopback 部分被排除，
     /// 全部记在代理内核名下。Clash 的 connections 接口补上「哪个应用」这层信息，
     /// 两边相加才是该应用的真实速率。
-    private static func merge(direct: [AppRate], proxied: ClashTraffic, limit: Int,
-                              pidLookup: (String) -> Int32?) -> [AppRate] {
+    private func merge(direct: [AppRate], proxied: ClashTraffic, limit: Int) -> [AppRate] {
         guard proxied.available, !proxied.isEmpty else {
-            return Array(direct.prefix(limit))
+            return direct.map { app in
+                let cum = perApp.cumulativeBytes(for: app.pid) ?? (0, 0)
+                return AppRate(pid: app.pid, name: app.name, down: app.down, up: app.up,
+                               totalDown: cum.down, totalUp: cum.up)
+            }
         }
 
         // 1. 把代理侧的 per-process 速率匹配到 nettop 的进程上
@@ -162,8 +171,8 @@ final class SpeedMonitor: ObservableObject {
 
         var unmatched: [ClashProcessRate] = []
         for (_, rate) in proxied.perProcess {
-            let key = normalize(rate.name)
-            if let hit = direct.first(where: { namesMatch(normalize($0.name), key) }) {
+            let key = Self.normalize(rate.name)
+            if let hit = direct.first(where: { Self.namesMatch(Self.normalize($0.name), key) }) {
                 buckets[hit.pid]?.down += rate.down
                 buckets[hit.pid]?.up += rate.up
             } else {
@@ -177,25 +186,32 @@ final class SpeedMonitor: ObservableObject {
 
         for app in direct {
             var rate = buckets[app.pid] ?? (0, 0)
-            if isProxyProcess(app.name) {
+            if Self.isProxyProcess(app.name) {
                 let own = max(0, app.total - forwarded)
                 // 加密开销会让「网卡 - 明文」残留几个百分点，低于这个量级说明它只是纯转发
                 if own < max(50_000, forwarded * 0.1) { continue }
                 let ratio = app.total > 0 ? min(1, own / app.total) : 0
                 rate = (app.down * ratio, app.up * ratio)
             }
-            if rate.down + rate.up < 1 { continue }
+
+            let cum = perApp.cumulativeBytes(for: app.pid) ?? (0, 0)
+            if rate.down + rate.up < 1 && cum.down + cum.up == 0 { continue }
             merged.append(AppRate(pid: app.pid, name: app.name,
-                                  down: rate.down, up: rate.up))
+                                  down: rate.down, up: rate.up,
+                                  totalDown: cum.down, totalUp: cum.up))
         }
 
         // 3. 只在代理侧出现的进程：先用可执行文件路径、再用进程名反查 pid，好拿到图标和 pid
-        for item in unmatched where item.down + item.up >= 1 {
-            let pid = pidForExecutable(item.path)
-                ?? pidLookup(item.name)
+        for item in unmatched {
+            let cum = proxied.cumulative[item.name] ?? (0, 0)
+            if item.down + item.up < 1 && cum.down + cum.up == 0 { continue }
+            let pid = Self.pidForExecutable(item.path)
+                ?? perApp.pid(matching: item.name)
+                ?? ProcessIndex.pid(matching: item.name)
                 ?? Int32(-1 - merged.count)
             merged.append(AppRate(pid: pid, name: item.name,
-                                  down: item.down, up: item.up))
+                                  down: item.down, up: item.up,
+                                  totalDown: cum.down, totalUp: cum.up))
         }
 
         return merged

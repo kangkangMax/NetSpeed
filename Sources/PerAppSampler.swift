@@ -5,10 +5,14 @@ struct AppRate: Identifiable, Equatable {
     let name: String
     var down: Double
     var up: Double
+    /// 累计字节：直连来自 nettop 计数，代理部分来自 Clash 的累加
+    var totalDown: Int64 = 0
+    var totalUp: Int64 = 0
 
     /// 负数 pid 表示只在代理侧拿到的进程，用名字做稳定标识
     var id: String { pid >= 0 ? "p\(pid)" : "n\(name)" }
     var total: Double { down + up }
+    var totalBytes: Int64 { totalDown + totalUp }
     var hasPid: Bool { pid >= 0 }
 }
 
@@ -30,6 +34,14 @@ final class PerAppSampler {
     private var missingTicks: [Int32: Int] = [:]
     /// 规范化进程名 -> pid，用于给代理侧独有的进程补 pid
     private var pidByName: [String: Int32] = [:]
+    /// 最近一轮的进程累计字节（nettop 的计数即进程启动以来的累计）
+    private var latestCounters: [Int32: (rx: UInt64, tx: UInt64)] = [:]
+
+    /// 进程启动以来的累计收发字节
+    func cumulativeBytes(for pid: Int32) -> (down: Int64, up: Int64)? {
+        guard let counters = latestCounters[pid] else { return nil }
+        return (Int64(counters.rx), Int64(counters.tx))
+    }
 
     /// 指数滑动平均系数，越小越平稳
     private let alpha = 0.45
@@ -123,6 +135,7 @@ final class PerAppSampler {
         }
 
         previousCounters = current
+        latestCounters = current
         return ranked(topN: topN)
     }
 

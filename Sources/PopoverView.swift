@@ -8,12 +8,13 @@ enum Theme {
 }
 
 enum ListMode: String {
-    case top5, all
+    case top5, all, total
 
     var title: String {
         switch self {
         case .top5: return "前 5"
         case .all: return "全部"
+        case .total: return "总量"
         }
     }
 }
@@ -31,6 +32,15 @@ struct PopoverView: View {
         switch mode {
         case .top5: return Array(monitor.recentApps.prefix(visibleSlots))
         case .all: return monitor.recentApps
+        case .total: return monitor.totalApps
+        }
+    }
+
+    private var sectionTitle: String {
+        switch mode {
+        case .top5: return "网络活动"
+        case .all: return "网络活动（\(monitor.recentApps.count)）"
+        case .total: return "累计流量"
         }
     }
 
@@ -90,18 +100,18 @@ struct PopoverView: View {
     private var appSection: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
-                // 固定宽度，避免「全部」模式下计数变宽把分段按钮推走
-                Text(mode == .all ? "网络活动（\(monitor.recentApps.count)）" : "网络活动")
+                // 固定宽度，避免切换模式时计数变宽把分段按钮推走
+                Text(sectionTitle)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(Theme.dim)
                     .lineLimit(1)
                     .frame(width: 108, alignment: .leading)
                 modeSwitch
                 Spacer(minLength: 4)
-                Text("↓下载")
+                Text("↓\(mode == .total ? "累计" : "下载")")
                     .font(.system(size: 9.5))
                     .foregroundStyle(Theme.down.opacity(0.85))
-                Text("↑上传")
+                Text("↑\(mode == .total ? "发送" : "上传")")
                     .font(.system(size: 9.5))
                     .foregroundStyle(Theme.up.opacity(0.85))
             }
@@ -118,8 +128,9 @@ struct PopoverView: View {
     /// 用分段切换而不是 NSMenu：popover 弹出 NSMenu 时会被系统判成「点击外部」而关闭
     private var modeSwitch: some View {
         HStack(spacing: 2) {
-            segment(.top5, title: "前 5")
-            segment(.all, title: "全部")
+            segment(.top5, title: ListMode.top5.title)
+            segment(.all, title: ListMode.all.title)
+            segment(.total, title: ListMode.total.title)
         }
         .padding(2)
         .background(
@@ -170,12 +181,16 @@ struct PopoverView: View {
     }
 
     private var peak: Double {
-        max(rows.map(\.total).max() ?? 1, 1)
+        if mode == .total {
+            return max(Double(rows.map(\.totalBytes).max() ?? 1), 1)
+        }
+        return max(rows.map(\.total).max() ?? 1, 1)
     }
 
     private func appRow(_ app: AppRate) -> some View {
         let info = AppIcons.info(for: app.pid, fallback: app.name)
-        let ratio = min(max(app.total / peak, 0), 1)
+        let value = mode == .total ? Double(app.totalBytes) : app.total
+        let ratio = min(max(value / peak, 0), 1)
 
         return HStack(spacing: 9) {
             iconView(info)
@@ -204,16 +219,27 @@ struct PopoverView: View {
         .frame(height: rowHeight)
     }
 
+    @ViewBuilder
     private func rateText(_ app: AppRate) -> some View {
-        HStack(spacing: 0) {
-            Text("↓\(Fmt.short(app.down))")
-                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                .foregroundStyle(app.down >= 1 ? Theme.down : Theme.dim.opacity(0.55))
-            Text("  ↑\(Fmt.short(app.up))")
-                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                .foregroundStyle(app.up >= 1 ? Theme.up : Theme.dim.opacity(0.55))
+        if mode == .total {
+            HStack(spacing: 0) {
+                Text("↓\(Fmt.short(Double(app.totalDown)))")
+                    .foregroundStyle(app.totalDown > 0 ? Theme.down : Theme.dim.opacity(0.55))
+                Text("  ↑\(Fmt.short(Double(app.totalUp)))")
+                    .foregroundStyle(app.totalUp > 0 ? Theme.up : Theme.dim.opacity(0.55))
+            }
+            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+            .fixedSize()
+        } else {
+            HStack(spacing: 0) {
+                Text("↓\(Fmt.short(app.down))")
+                    .foregroundStyle(app.down >= 1 ? Theme.down : Theme.dim.opacity(0.55))
+                Text("  ↑\(Fmt.short(app.up))")
+                    .foregroundStyle(app.up >= 1 ? Theme.up : Theme.dim.opacity(0.55))
+            }
+            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+            .fixedSize()
         }
-        .fixedSize()
     }
 
     private func iconView(_ info: AppIcons.Info) -> some View {
