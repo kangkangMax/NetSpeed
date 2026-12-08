@@ -1,0 +1,201 @@
+import Foundation
+import Combine
+import AppKit
+
+/// 每秒采样一次：总速率始终更新（状态栏要用），
+/// per-app 列表只在面板打开时采样，省 CPU。
+final class SpeedMonitor: ObservableObject {
+
+    @Published var downRate: Double = 0
+    @Published var upRate: Double = 0
+    @Published var sessionDown: Double = 0
+    @Published var sessionUp: Double = 0
+    @Published var topApps: [AppRate] = []
+    @Published var perAppActive = false
+
+    /// 状态栏文字更新回调（避免 SwiftUI 每秒驱动 NSStatusItem）
+    var onTotals: ((Double, Double) -> Void)?
+
+    private let interface = InterfaceSampler()
+    private let perApp = PerAppSampler()
+    private let clash = ClashClient()
+    private let queue = DispatchQueue(label: "com.kangkang.netspeed.sampler", qos: .utility)
+    private let stateLock = NSLock()
+    private var activeFlag = false
+    private var timer: DispatchSourceTimer?
+    private var lastCounters: (rx: UInt64, tx: UInt64)?
+    private var lastAt: Date?
+
+    func start() {
+        guard timer == nil else { return }
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + 0.3, repeating: 1.0, leeway: .milliseconds(100))
+        t.setEventHandler { [weak self] in self?.tick() }
+        t.resume()
+        timer = t
+    }
+
+    func stop() {
+        timer?.cancel()
+        timer = nil
+    }
+
+    func setPerAppActive(_ active: Bool) {
+        stateLock.lock()
+        let changed = activeFlag != active
+        activeFlag = active
+        stateLock.unlock()
+
+        guard changed else { return }
+
+        queue.async { [weak self] in
+            self?.perApp.reset()
+            self?.clash.reset()
+        }
+        perAppActive = active
+        if !active { topApps = [] }
+    }
+
+    private func isPerAppActive() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return activeFlag
+    }
+
+    private func tick() {
+        let now = Date()
+        let counters = interface.counters()
+
+        var down: Double = 0
+        var up: Double = 0
+        if let prev = lastCounters, let prevAt = lastAt {
+            let dt = now.timeIntervalSince(prevAt)
+            if dt > 0.05 {
+                // 接口重连时计数器会归零，直接做差会出现天文数字
+                let deltaDown = counters.rx >= prev.rx ? counters.rx - prev.rx : 0
+                let deltaUp = counters.tx >= prev.tx ? counters.tx - prev.tx : 0
+                down = Double(deltaDown) / dt
+                up = Double(deltaUp) / dt
+                // 100 Gbps 以上不可能，判定为异常
+                let cap: Double = 12_500_000_000
+                if down > cap { down = 0 }
+                if up > cap { up = 0 }
+            }
+        }
+        lastCounters = counters
+        lastAt = now
+
+        let wantsApps = isPerAppActive()
+        var apps: [AppRate] = []
+        if wantsApps {
+            let direct = perApp.sample(topN: 24)
+            let proxied = clash.sample()
+            apps = Self.merge(direct: direct, proxied: proxied, limit: 6)
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.downRate = down
+            self.upRate = up
+            self.sessionDown += down
+            self.sessionUp += up
+            if wantsApps { self.topApps = apps }
+            self.onTotals?(down, up)
+        }
+    }
+
+    // MARK: - 把代理内核的流量还给发起应用
+
+    /// nettop 的 external 视角只统计真实网卡：走代理的应用其 loopback 部分被排除，
+    /// 全部记在代理内核名下。Clash 的 connections 接口补上「哪个应用」这层信息，
+    /// 两边相加才是该应用的真实速率。
+    private static func merge(direct: [AppRate], proxied: ClashTraffic, limit: Int) -> [AppRate] {
+        guard proxied.available, !proxied.isEmpty else {
+            return Array(direct.prefix(limit))
+        }
+
+        // 1. 把代理侧的 per-process 速率匹配到 nettop 的进程上
+        var buckets: [Int32: (down: Double, up: Double)] = [:]
+        for app in direct { buckets[app.pid] = (app.down, app.up) }
+
+        var unmatched: [ClashProcessRate] = []
+        for (_, rate) in proxied.perProcess {
+            let key = normalize(rate.name)
+            if let hit = direct.first(where: { namesMatch(normalize($0.name), key) }) {
+                buckets[hit.pid]?.down += rate.down
+                buckets[hit.pid]?.up += rate.up
+            } else {
+                unmatched.append(rate)
+            }
+        }
+
+        // 2. 代理内核行只保留它自己的直连流量（网卡总量减去它替别人转发的量）
+        let forwarded = proxied.totalDown + proxied.totalUp
+        var merged: [AppRate] = []
+
+        for app in direct {
+            var rate = buckets[app.pid] ?? (0, 0)
+            if isProxyProcess(app.name) {
+                let own = max(0, app.total - forwarded)
+                // 加密开销会让「网卡 - 明文」残留几个百分点，低于这个量级说明它只是纯转发
+                if own < max(50_000, forwarded * 0.1) { continue }
+                let ratio = app.total > 0 ? min(1, own / app.total) : 0
+                rate = (app.down * ratio, app.up * ratio)
+            }
+            if rate.down + rate.up < 1 { continue }
+            merged.append(AppRate(pid: app.pid, name: app.name,
+                                  down: rate.down, up: rate.up))
+        }
+
+        // 3. 只在代理侧出现的进程：尝试用可执行文件路径找回 pid，好拿到应用图标
+        for item in unmatched where item.down + item.up >= 1 {
+            let pid = pidForExecutable(item.path) ?? Int32(-1 - merged.count)
+            merged.append(AppRate(pid: pid, name: item.name,
+                                  down: item.down, up: item.up))
+        }
+
+        return merged
+            .sorted { $0.total > $1.total }
+            .prefix(limit)
+            .map { $0 }
+    }
+
+    private static var executablePidCache: [String: Int32] = [:]
+
+    private static func pidForExecutable(_ path: String) -> Int32? {
+        guard !path.isEmpty else { return nil }
+        if let cached = executablePidCache[path] { return cached }
+        guard executablePidCache.count < 200 else { return nil }
+        let hit = NSWorkspace.shared.runningApplications
+            .first { $0.executableURL?.path == path }?
+            .processIdentifier
+        if let hit { executablePidCache[path] = hit }
+        return hit
+    }
+
+    private static let proxyNames = [
+        "mihomo", "clash", "verge", "sing-box", "singbox",
+        "v2ray", "xray", "hysteria", "surge", "shadowsocks", "trojan"
+    ]
+
+    private static func isProxyProcess(_ name: String) -> Bool {
+        let key = normalize(name)
+        return proxyNames.contains { key.contains($0) }
+    }
+
+    private static func normalize(_ name: String) -> String {
+        name.lowercased()
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: ".", with: "")
+    }
+
+    /// nettop 的进程名会被截断到 16 字符，clash 给的是完整名，用前缀互相匹配。
+    /// 长名（≥5 字符）不限制长度差，否则 "Google Chrome H" 配不上
+    /// "Google Chrome Helper (Aperitif)"。
+    private static func namesMatch(_ lhs: String, _ rhs: String) -> Bool {
+        if lhs == rhs { return true }
+        let (short, long) = lhs.count <= rhs.count ? (lhs, rhs) : (rhs, lhs)
+        guard short.count >= 4, long.hasPrefix(short) else { return false }
+        return short.count >= 5 || long.count - short.count <= 8
+    }
+}

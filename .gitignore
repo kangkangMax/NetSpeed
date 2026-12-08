@@ -1,0 +1,13 @@
+# 构建产物
+NetSpeed.app/
+*.dSYM/
+.build/
+
+# macOS
+.DS_Store
+
+# Xcode / 编辑器
+xcuserdata/
+*.xcuserstate
+.vscode/
+.idea/
