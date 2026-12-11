@@ -9,11 +9,10 @@ enum Theme {
 }
 
 enum ListMode: String {
-    case top5, all, total
+    case all, total
 
     var title: String {
         switch self {
-        case .top5: return "前 5"
         case .all: return "全部"
         case .total: return "总量"
         }
@@ -22,19 +21,21 @@ enum ListMode: String {
 
 struct PopoverView: View {
     @ObservedObject var monitor: SpeedMonitor
-    @AppStorage("listMode") private var modeRaw = ListMode.top5.rawValue
+    // 换了 key：老版本存过 "top5"，沿用旧 key 会把默认值钉在已经不存在的 tab 上
+    @AppStorage("listMode2") private var modeRaw = ListMode.all.rawValue
     @StateObject private var pins = PinStore()
     @State private var hoverKey: String?
 
     private let rowHeight: CGFloat = 36
-    private let visibleSlots = 5
+    /// 列表最多显示几行，超出后滚动
+    private let maxSlots = 8
 
-    private var mode: ListMode { ListMode(rawValue: modeRaw) ?? .top5 }
+    private var mode: ListMode { ListMode(rawValue: modeRaw) ?? .all }
 
     /// 当前 tab 的数据来源
     private var modeApps: [AppRate] {
         switch mode {
-        case .top5, .all: return monitor.recentApps
+        case .all: return monitor.recentApps
         case .total: return monitor.totalApps
         }
     }
@@ -66,22 +67,15 @@ struct PopoverView: View {
 
     private var pinnedCount: Int { pins.items.count }
 
-    /// 置顶永远在最上面；「前 5」下置顶占名额，总行数仍固定 5
+    /// 置顶永远在最上面，其余按当前 tab 的排序跟在后面
     private var rows: [AppRate] {
-        switch mode {
-        case .top5:
-            let pinned = pinnedRows
-            return pinned + Array(unpinnedRows.prefix(max(0, visibleSlots - pinned.count)))
-        case .all, .total:
-            return pinnedRows + unpinnedRows
-        }
+        pinnedRows + unpinnedRows
     }
 
     private var sectionTitle: String {
         switch mode {
-        case .top5: return "网络活动"
         case .all: return "网络活动（\(monitor.recentApps.count)）"
-        case .total: return "累计流量"
+        case .total: return "累计流量（\(monitor.totalApps.count)）"
         }
     }
 
@@ -169,7 +163,6 @@ struct PopoverView: View {
     /// 用分段切换而不是 NSMenu：popover 弹出 NSMenu 时会被系统判成「点击外部」而关闭
     private var modeSwitch: some View {
         HStack(spacing: 2) {
-            segment(.top5, title: ListMode.top5.title)
             segment(.all, title: ListMode.all.title)
             segment(.total, title: ListMode.total.title)
         }
@@ -200,10 +193,16 @@ struct PopoverView: View {
         .buttonStyle(.plain)
     }
 
+    /// 行数决定列表高度，最多 maxSlots 行；没有数据时留两行骨架
+    private var visibleRowCount: Int {
+        rows.isEmpty ? 2 : min(rows.count, maxSlots)
+    }
+
     private var list: some View {
-        ScrollView(.vertical, showsIndicators: false) {
+        ScrollView(.vertical, showsIndicators: rows.count > maxSlots) {
             LazyVStack(spacing: 0) {
                 if rows.isEmpty {
+                    emptyRow
                     emptyRow
                 } else {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, app in
@@ -219,16 +218,10 @@ struct PopoverView: View {
                                 }
                             }
                     }
-                    if mode == .top5 {
-                        let filler = max(0, visibleSlots - rows.count)
-                        ForEach(0..<filler, id: \.self) { _ in
-                            emptyRow
-                        }
-                    }
                 }
             }
         }
-        .frame(height: rowHeight * CGFloat(visibleSlots))
+        .frame(height: rowHeight * CGFloat(visibleRowCount))
     }
 
     private var peak: Double {
