@@ -141,9 +141,14 @@ final class SpeedMonitor: ObservableObject {
         for app in live { liveMap[app.id] = app }
 
         var merged: [(app: AppRate, at: Date)] = []
+        var stale: [String] = []
         for (key, entry) in activity {
             if let current = liveMap[key] {
                 merged.append((current, entry.at))
+            } else if Self.isProxyProcess(entry.app.name) {
+                // 代理内核在 merge() 里已被判定为「纯转发」而过滤掉，
+                // 不能让它在 10 分钟活动窗口里以 0/0 的僵尸行复活
+                stale.append(key)
             } else {
                 // 已经停下来的进程：速率归零，但累计字节沿用最后一次快照，
                 // 否则置顶/总量 tab 里静止的进程会显示 0 累计
@@ -152,6 +157,7 @@ final class SpeedMonitor: ObservableObject {
                 merged.append((idle, entry.at))
             }
         }
+        for key in stale { activity[key] = nil }
 
         return stableOrder(merged)
     }
@@ -207,10 +213,15 @@ final class SpeedMonitor: ObservableObject {
     /// 两边相加才是该应用的真实速率。
     private func merge(direct: [AppRate], proxied: ClashTraffic, limit: Int) -> [AppRate] {
         guard proxied.available, !proxied.isEmpty else {
-            return direct.map { app in
+            return direct.compactMap { app -> AppRate? in
                 let cum = perApp.cumulativeBytes(for: app.pid) ?? (0, 0)
-                return AppRate(pid: app.pid, name: app.name, down: app.down, up: app.up,
-                               totalDown: cum.down, totalUp: cum.up)
+                let rate = AppRate(pid: app.pid, name: app.name, down: app.down, up: app.up,
+                                   totalDown: cum.down, totalUp: cum.up)
+                // 累计为 0 且当前没流量：没有显示价值
+                if rate.total < 1 && rate.totalBytes == 0 { return nil }
+                // Clash 接口读不到时无法拆分，代理内核自身没流量就不该占一行
+                if Self.isProxyProcess(app.name) && rate.total < 1 { return nil }
+                return rate
             }
         }
 
