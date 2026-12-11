@@ -3,6 +3,7 @@ import SwiftUI
 enum Theme {
     static let down = Color(red: 0.06, green: 0.53, blue: 0.42)
     static let up = Color(red: 0.90, green: 0.47, blue: 0.08)
+    static let pin = Color(red: 0.85, green: 0.45, blue: 0.10)
     static let dim = Color.primary.opacity(0.5)
     static let hairline = Color.primary.opacity(0.08)
 }
@@ -22,17 +23,57 @@ enum ListMode: String {
 struct PopoverView: View {
     @ObservedObject var monitor: SpeedMonitor
     @AppStorage("listMode") private var modeRaw = ListMode.top5.rawValue
+    @StateObject private var pins = PinStore()
+    @State private var hoverKey: String?
 
     private let rowHeight: CGFloat = 36
     private let visibleSlots = 5
 
     private var mode: ListMode { ListMode(rawValue: modeRaw) ?? .top5 }
 
+    /// 当前 tab 的数据来源
+    private var modeApps: [AppRate] {
+        switch mode {
+        case .top5, .all: return monitor.recentApps
+        case .total: return monitor.totalApps
+        }
+    }
+
+    /// 进程名 → 行数据。累计视角只收录有流量的进程，用速率视角兜底
+    private var indexByName: [String: AppRate] {
+        var map: [String: AppRate] = [:]
+        for app in modeApps where map[PinStore.key(for: app.name)] == nil {
+            map[PinStore.key(for: app.name)] = app
+        }
+        for app in monitor.recentApps where map[PinStore.key(for: app.name)] == nil {
+            map[PinStore.key(for: app.name)] = app
+        }
+        return map
+    }
+
+    /// 置顶行：进程已退出的用占位行，列表位置不会跳
+    private var pinnedRows: [AppRate] {
+        let map = indexByName
+        return pins.items.map { item in
+            if let live = map[item.key] { return live }
+            return AppRate(pid: -1, name: item.name, down: 0, up: 0)
+        }
+    }
+
+    private var unpinnedRows: [AppRate] {
+        modeApps.filter { !pins.containsKey(PinStore.key(for: $0.name)) }
+    }
+
+    private var pinnedCount: Int { pins.items.count }
+
+    /// 置顶永远在最上面；「前 5」下置顶占名额，总行数仍固定 5
     private var rows: [AppRate] {
         switch mode {
-        case .top5: return Array(monitor.recentApps.prefix(visibleSlots))
-        case .all: return monitor.recentApps
-        case .total: return monitor.totalApps
+        case .top5:
+            let pinned = pinnedRows
+            return pinned + Array(unpinnedRows.prefix(max(0, visibleSlots - pinned.count)))
+        case .all, .total:
+            return pinnedRows + unpinnedRows
         }
     }
 
@@ -165,8 +206,18 @@ struct PopoverView: View {
                 if rows.isEmpty {
                     emptyRow
                 } else {
-                    ForEach(rows) { app in
-                        appRow(app)
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, app in
+                        appRow(app, pinned: index < pinnedCount)
+                            .overlay(alignment: .bottom) {
+                                // 置顶组和其余部分之间画一条分隔线，不影响行高
+                                if pinnedCount > 0,
+                                   index == pinnedCount - 1,
+                                   rows.count > pinnedCount {
+                                    Rectangle()
+                                        .fill(Theme.hairline)
+                                        .frame(height: 1)
+                                }
+                            }
                     }
                     if mode == .top5 {
                         let filler = max(0, visibleSlots - rows.count)
@@ -187,12 +238,14 @@ struct PopoverView: View {
         return max(rows.map(\.total).max() ?? 1, 1)
     }
 
-    private func appRow(_ app: AppRate) -> some View {
+    private func appRow(_ app: AppRate, pinned: Bool) -> some View {
         let info = AppIcons.info(for: app.pid, fallback: app.name)
         let value = mode == .total ? Double(app.totalBytes) : app.total
         let ratio = min(max(value / peak, 0), 1)
+        // 置顶行常显图钉，其余行悬停才显形
+        let pinVisible = pinned || hoverKey == app.id
 
-        return HStack(spacing: 9) {
+        return HStack(spacing: 8) {
             iconView(info)
                 .frame(width: 22, height: 22)
 
@@ -213,10 +266,39 @@ struct PopoverView: View {
                 }
                 bar(ratio: ratio)
             }
+
+            pinButton(app, pinned: pinned, visible: pinVisible)
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: rowHeight)
+        .contentShape(Rectangle())
+        .onHover { inside in
+            if inside {
+                hoverKey = app.id
+            } else if hoverKey == app.id {
+                hoverKey = nil
+            }
+        }
+    }
+
+    private func pinButton(_ app: AppRate, pinned: Bool, visible: Bool) -> some View {
+        Button {
+            pins.toggle(name: app.name)
+            hoverKey = nil
+        } label: {
+            Image(systemName: pinned ? "pin.fill" : "pin")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(pinned ? Theme.pin : Theme.dim.opacity(0.85))
+                .frame(width: 14, height: 14)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(visible ? 1 : 0)
+        .allowsHitTesting(visible)
+        .animation(.easeOut(duration: 0.12), value: visible)
+        .help(pinned ? "取消置顶" : "置顶该进程")
     }
 
     @ViewBuilder
@@ -321,6 +403,12 @@ struct PopoverView: View {
                 .font(.system(size: 9.5, design: .monospaced))
                 .foregroundStyle(Theme.dim)
             Spacer(minLength: 0)
+            if pins.items.isEmpty {
+                Text("悬停行可置顶")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(Theme.dim.opacity(0.8))
+                Spacer(minLength: 0)
+            }
             Button {
                 NSApp.terminate(nil)
             } label: {

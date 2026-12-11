@@ -16,6 +16,9 @@ macOS 菜单栏实时网速监控。原生 Swift，零第三方依赖。
   - 前 5：当前速率最高的 5 个
   - 全部：最近 10 分钟有过网络活动的所有进程，速率已归零的也保留，方便回看刚才谁在动网
   - 总量：按累计收发字节排行，看这一段时间谁用得最多
+- **置顶进程**：鼠标悬停任意行，右侧出现图钉，点一下钉到列表最上面；再点取消。置顶与 tab 无关，三个 tab 都生效
+  - 按进程名持久化，重启程序后依然置顶
+  - 进程退出后保留占位行（数值为 0），位置不会跳；最多钉 8 个
 - **代理流量拆分**：Clash / Mihomo 类代理内核转发的流量，还原到发起应用名下
 - 面板打开时才采集 per-app 数据，关闭后自动停止，省 CPU
 - 速率做了指数平滑，数字不会疯狂跳动
@@ -101,7 +104,7 @@ open /Applications/NetSpeed.app
 swiftc -O -swift-version 5 -o /tmp/preview_render \
   Sources/AppIcons.swift Sources/Format.swift Sources/InterfaceSampler.swift \
   Sources/PerAppSampler.swift Sources/ClashClient.swift Sources/SpeedMonitor.swift \
-  Sources/PopoverView.swift Tools/main.swift
+  Sources/ProcessIndex.swift Sources/PinStore.swift Sources/PopoverView.swift Tools/main.swift
 /tmp/preview_render
 ```
 

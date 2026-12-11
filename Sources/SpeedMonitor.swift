@@ -138,7 +138,10 @@ final class SpeedMonitor: ObservableObject {
             if let current = liveMap[key] {
                 merged.append((current, entry.at))
             } else {
-                let idle = AppRate(pid: entry.app.pid, name: entry.app.name, down: 0, up: 0)
+                // 已经停下来的进程：速率归零，但累计字节沿用最后一次快照，
+                // 否则置顶/总量 tab 里静止的进程会显示 0 累计
+                let idle = AppRate(pid: entry.app.pid, name: entry.app.name, down: 0, up: 0,
+                                   totalDown: entry.app.totalDown, totalUp: entry.app.totalUp)
                 merged.append((idle, entry.at))
             }
         }
