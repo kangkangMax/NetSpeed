@@ -44,7 +44,7 @@ final class PerAppSampler {
     }
 
     /// 指数滑动平均系数，越小越平稳
-    private let alpha = 0.45
+    private let alpha = 0.3
     /// 进程某轮消失后仍保留的轮数
     private let graceTicks = 3
 

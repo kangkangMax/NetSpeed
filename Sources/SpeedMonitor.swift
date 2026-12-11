@@ -23,6 +23,10 @@ final class SpeedMonitor: ObservableObject {
     static let activityWindow: TimeInterval = 600
 
     private var activity: [String: (app: AppRate, at: Date)] = [:]
+    /// 上一轮的排名，用来做顺序滞回：同一档内保持原顺序，不让数字抖动把列表抖乱
+    private var orderRanks: [String: Int] = [:]
+    /// 排序用的慢速 EMA，和显示值分开
+    private var rankScores: [String: Double] = [:]
 
     private let interface = InterfaceSampler()
     private let perApp = PerAppSampler()
@@ -59,6 +63,9 @@ final class SpeedMonitor: ObservableObject {
         queue.async { [weak self] in
             self?.perApp.reset()
             self?.clash.reset()
+            // 重新打开面板时速率基线归零，旧的顺序滞回也一起丢掉
+            self?.orderRanks.removeAll()
+            self?.rankScores.removeAll()
         }
         perAppActive = active
     }
@@ -146,12 +153,51 @@ final class SpeedMonitor: ObservableObject {
             }
         }
 
-        return merged
-            .sorted { lhs, rhs in
-                if lhs.app.total != rhs.app.total { return lhs.app.total > rhs.app.total }
-                return lhs.at > rhs.at
-            }
-            .map { $0.app }
+        return stableOrder(merged)
+    }
+
+    /// 速率按 2 的幂分档：只有跨档才允许换位。
+    /// 34K 和 32K 同档，顺序不动；从 34K 掉到 20K 才换档。
+    private static func bucket(_ rate: Double) -> Int {
+        guard rate > 1 else { return 0 }
+        return Int(log2(rate))
+    }
+
+    /// 排序不吃瞬时值，吃一条约 8 秒半衰的慢速 EMA：
+    /// 短暂尖峰不会把行挪位置，持续的变化才换档。显示值仍用快速 EMA，读数照样跟得上。
+    private func rankScore(for app: AppRate) -> Double {
+        let key = app.id
+        let old = rankScores[key] ?? app.total
+        let next = old + Self.rankAlpha * (app.total - old)
+        rankScores[key] = next
+        return next
+    }
+
+    private static let rankAlpha = 0.12
+
+    /// 同一档内沿用上一轮的名次，新出现的进程排在同档末尾
+    private func stableOrder(_ merged: [(app: AppRate, at: Date)]) -> [AppRate] {
+        let previous = orderRanks
+        var scores: [String: Double] = [:]
+        for entry in merged {
+            scores[entry.app.id] = rankScore(for: entry.app)
+        }
+
+        let sorted = merged.sorted { lhs, rhs in
+            let lBucket = Self.bucket(scores[lhs.app.id] ?? 0)
+            let rBucket = Self.bucket(scores[rhs.app.id] ?? 0)
+            if lBucket != rBucket { return lBucket > rBucket }
+            let lRank = previous[lhs.app.id] ?? Int.max
+            let rRank = previous[rhs.app.id] ?? Int.max
+            if lRank != rRank { return lRank < rRank }
+            return lhs.at > rhs.at
+        }
+        // 顺手清掉已经消失的进程，避免字典无限增长
+        let alive = Set(sorted.map(\.app.id))
+        orderRanks = Dictionary(uniqueKeysWithValues:
+            sorted.enumerated().map { ($0.element.app.id, $0.offset) })
+        rankScores = rankScores.filter { alive.contains($0.key) }
+        return sorted.map { $0.app }
     }
 
     // MARK: - 把代理内核的流量还给发起应用

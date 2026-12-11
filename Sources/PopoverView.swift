@@ -28,7 +28,7 @@ struct PopoverView: View {
 
     private let rowHeight: CGFloat = 36
     /// 列表最多显示几行，超出后滚动
-    private let maxSlots = 8
+    private let maxSlots = 6
 
     private var mode: ListMode { ListMode(rawValue: modeRaw) ?? .all }
 
