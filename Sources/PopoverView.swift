@@ -431,12 +431,8 @@ struct PopoverView: View {
                 .font(.system(size: 9.5, design: .monospaced))
                 .foregroundStyle(Theme.dim)
             Spacer(minLength: 0)
-            if pins.items.isEmpty {
-                Text("悬停行可置顶")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(Theme.dim.opacity(0.8))
-                Spacer(minLength: 0)
-            }
+            targetSwitch
+            Spacer(minLength: 0)
             Button {
                 NSApp.terminate(nil)
             } label: {
@@ -451,5 +447,39 @@ struct PopoverView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
+    }
+
+    /// 探测目标：百度（国内直连）/ Google（国际线路）
+    private var targetSwitch: some View {
+        HStack(spacing: 2) {
+            targetSegment(.baidu, title: NetworkHealth.Target.baidu.title)
+            targetSegment(.google, title: NetworkHealth.Target.google.title)
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(Theme.hairline)
+        )
+        .fixedSize()
+    }
+
+    private func targetSegment(_ target: NetworkHealth.Target, title: String) -> some View {
+        let active = health.target == target
+        return Button {
+            health.select(target)
+        } label: {
+            Text(title)
+                .font(.system(size: 9, weight: active ? .semibold : .regular))
+                .foregroundStyle(active ? Color.primary : Theme.dim)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                        .fill(active ? Color(nsColor: .controlBackgroundColor) : Color.clear)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("用\(title)测响应延迟")
     }
 }
