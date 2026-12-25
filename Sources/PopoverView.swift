@@ -4,6 +4,8 @@ enum Theme {
     static let down = Color(red: 0.06, green: 0.53, blue: 0.42)
     static let up = Color(red: 0.90, green: 0.47, blue: 0.08)
     static let pin = Color(red: 0.85, green: 0.45, blue: 0.10)
+    static let warn = Color(red: 0.85, green: 0.55, blue: 0.04)
+    static let bad = Color(red: 0.82, green: 0.20, blue: 0.15)
     static let dim = Color.primary.opacity(0.5)
     static let hairline = Color.primary.opacity(0.08)
 }
@@ -21,6 +23,7 @@ enum ListMode: String {
 
 struct PopoverView: View {
     @ObservedObject var monitor: SpeedMonitor
+    @ObservedObject var health: NetworkHealth
     // 换了 key：老版本存过 "top5"，沿用旧 key 会把默认值钉在已经不存在的 tab 上
     @AppStorage("listMode2") private var modeRaw = ListMode.all.rawValue
     @StateObject private var pins = PinStore()
@@ -100,9 +103,11 @@ struct PopoverView: View {
     // MARK: 顶部实时速率
 
     private var header: some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: 8) {
             speedBlock(arrow: "arrow.down", title: "下载", value: monitor.downRate,
                        color: Theme.down, alignment: .leading)
+            Spacer(minLength: 0)
+            latencyBlock
             Spacer(minLength: 0)
             speedBlock(arrow: "arrow.up", title: "上传", value: monitor.upRate,
                        color: Theme.up, alignment: .trailing)
@@ -110,6 +115,36 @@ struct PopoverView: View {
         .padding(.horizontal, 16)
         .padding(.top, 13)
         .padding(.bottom, 12)
+    }
+
+    /// 响应耗时：和状态栏图标同一个颜色口径（正常 / 偏慢黄 / 异常红）
+    private var latencyBlock: some View {
+        VStack(spacing: 4) {
+            Text("响应")
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(Theme.dim)
+            Text(latencyText)
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(latencyColor)
+        }
+        .padding(.top, 1)
+    }
+
+    private var latencyText: String {
+        if let ms = health.latencyMs {
+            if ms >= 1000 { return String(format: "%.1f s", ms / 1000) }
+            return "\(Int(ms.rounded())) ms"
+        }
+        return health.level == .bad ? "超时" : "—"
+    }
+
+    private var latencyColor: Color {
+        switch health.level {
+        case .good: return Color.primary.opacity(0.7)
+        case .slow: return Theme.warn
+        case .bad: return Theme.bad
+        }
     }
 
     private func speedBlock(arrow: String, title: String, value: Double,

@@ -6,6 +6,7 @@ import AppKit
 @MainActor
 func buildPreview(scheme: ColorScheme) -> NSImage? {
     let monitor = SpeedMonitor()
+    let health = NetworkHealth()
     monitor.downRate = 12_480_000
     monitor.upRate = 1_184_000
     monitor.sessionDown = 3_420_000_000
@@ -26,7 +27,7 @@ func buildPreview(scheme: ColorScheme) -> NSImage? {
         AppRate(pid: pids[4], name: "node", down: 48_000, up: 12_000)
     ]
 
-    let content = PopoverView(monitor: monitor)
+    let content = PopoverView(monitor: monitor, health: health)
         .background(scheme == .dark ? Color(red: 0.13, green: 0.13, blue: 0.14)
                                     : Color(red: 0.97, green: 0.97, blue: 0.98))
         .environment(\.colorScheme, scheme)

@@ -6,6 +6,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem?
     private var popover: NSPopover?
     private let monitor = SpeedMonitor()
+    private let health = NetworkHealth()
+    private var level: NetworkHealth.Level = .good
+    private var lastDown: Double = 0
+    private var lastUp: Double = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -16,12 +20,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         monitor.onTotals = { [weak self] down, up in
             self?.updateTitle(down: down, up: up)
         }
+        health.onUpdate = { [weak self] level, _ in
+            self?.applyHealth(level)
+        }
         monitor.start()
+        health.start()
         updateTitle(down: 0, up: 0)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         monitor.stop()
+        health.stop()
+    }
+
+    private func applyHealth(_ level: NetworkHealth.Level) {
+        self.level = level
+        updateTitle(down: lastDown, up: lastUp)
     }
 
     // MARK: - 状态栏
@@ -38,18 +52,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func updateTitle(down: Double, up: Double) {
+        lastDown = down
+        lastUp = up
         guard let button = statusItem?.button else { return }
         button.attributedTitle = NSAttributedString(string: "")
-        button.image = makeStatusImage(down: down, up: up)
+        button.image = makeStatusImage(down: down, up: up, level: level)
         button.imagePosition = .imageOnly
+        button.toolTip = tooltip(latency: health.latencyMs, level: level)
     }
 
-    /// 菜单栏空间紧张，用双行自绘图标把宽度压到约 50pt
-    private func makeStatusImage(down: Double, up: Double) -> NSImage? {
+    private static let slowTint = NSColor(srgbRed: 0.95, green: 0.62, blue: 0.04, alpha: 1)
+    private static let badTint = NSColor(srgbRed: 0.92, green: 0.22, blue: 0.16, alpha: 1)
+
+    private func tooltip(latency: Double?, level: NetworkHealth.Level) -> String {
+        switch level {
+        case .good:
+            if let latency { return "NetSpeed · 实时网速 · 响应 \(Int(latency.rounded())) ms" }
+            return "NetSpeed · 实时网速"
+        case .slow:
+            if let latency { return "NetSpeed · 响应偏慢（\(Int(latency.rounded())) ms）" }
+            return "NetSpeed · 响应偏慢"
+        case .bad:
+            if let latency { return "NetSpeed · 响应很慢（\(Int(latency.rounded())) ms）" }
+            return "NetSpeed · 网络无响应"
+        }
+    }
+
+    /// 菜单栏空间紧张，用双行自绘图标把宽度压到约 50pt。
+    /// 正常时是模板图（跟随系统深浅色）；异常时改成黄 / 红实体色提示。
+    private func makeStatusImage(down: Double, up: Double,
+                                 level: NetworkHealth.Level) -> NSImage? {
         let font = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium)
+        let tint: NSColor?
+        switch level {
+        case .good: tint = nil
+        case .slow: tint = Self.slowTint
+        case .bad: tint = Self.badTint
+        }
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font,
-            .foregroundColor: NSColor.black
+            .foregroundColor: tint ?? NSColor.black
         ]
         let upText = "↑" + Fmt.bare(up)
         let downText = "↓" + Fmt.bare(down)
@@ -87,7 +129,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         let image = NSImage(size: NSSize(width: pointWidth, height: pointHeight))
         image.addRepresentation(rep)
-        image.isTemplate = true
+        // 彩色图必须关掉模板模式，否则系统会把颜色抹成单色
+        image.isTemplate = (tint == nil)
         return image
     }
 
@@ -99,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.animates = true
         popover.delegate = self
 
-        let controller = NSHostingController(rootView: PopoverView(monitor: monitor))
+        let controller = NSHostingController(rootView: PopoverView(monitor: monitor, health: health))
         // 让 popover 高度跟随 SwiftUI 内容，避免底部留白
         controller.sizingOptions = [.preferredContentSize]
         popover.contentViewController = controller

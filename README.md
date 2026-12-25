@@ -20,6 +20,12 @@ macOS 菜单栏实时网速监控。原生 Swift，零第三方依赖。
   - 按进程名持久化，重启程序后依然置顶
   - 进程退出后保留占位行（数值为 0），位置不会跳；最多钉 8 个
 - **代理内核自身不占榜**：纯转发时 `verge-mihomo` / `mihomo` 这类内核不会出现在列表里，也不受 10 分钟活动窗口影响——被判定为纯转发后立刻从活动表里清掉，不会以 `↓0 ↑0` 的形式复活
+- **网络响应探测与变色**：每 5 秒对两个站点各发一次 HEAD 请求，取最快的一次往返耗时（毫秒）
+  - 正常（< 400ms）：图标跟随系统深浅色，面板顶部中央显示 `响应 42 ms`
+  - 偏慢（> 400ms，或单次超时）：图标**变黄**，面板里响应数值同步变黄
+  - 很慢 / 连续两次超时（> 1500ms 或 2 次失败）：图标**变红**，面板显示 `超时`
+  - 带滞回阈值（绿→黄要 >400ms，黄→绿要 <280ms），避免在阈值附近来回闪色
+  - 探测目标 `apple.com` + `baidu.com` 同时打，任一中通即算成功，单个站点被墙不会误报
 - **代理流量拆分**：Clash / Mihomo 类代理内核转发的流量，还原到发起应用名下
 - 面板打开时才采集 per-app 数据，关闭后自动停止，省 CPU
 - **数值和排序都做了平滑**：
@@ -97,6 +103,7 @@ open /Applications/NetSpeed.app
 - **只支持 Clash 系内核**：Surge / sing-box 的接口格式不同，暂未适配；未开 API 时代理流量仍会算在内核头上。
 - **极短连接会漏一点**：新出现的连接首轮只做基线，短于 1 秒的一次性请求可能统计不到。
 - **个别行没有 PID**：代理侧只给进程名，libproc 也反查不到时不显示 pid，其余信息正常。
+- **响应探测本身有流量**：每 5 秒 2 个 HEAD 请求，约几百字节；NetSpeed 自己的这条流量已从列表里过滤掉，不会出现在榜单里。
 - **退出**：点面板右下角「退出」。程序没有 Dock 图标，不会出现在程序坞里。
 
 ## 开发辅助
@@ -104,11 +111,14 @@ open /Applications/NetSpeed.app
 `Tools/main.swift` 是离线渲染脚本，把面板渲染成 PNG 便于调版式，不参与 app 构建：
 
 ```bash
-swiftc -O -swift-version 5 -o /tmp/preview_render \
+swiftc -O -disable-sandbox -swift-version 5 -o /tmp/preview_render \
   Sources/AppIcons.swift Sources/Format.swift Sources/InterfaceSampler.swift \
   Sources/PerAppSampler.swift Sources/ClashClient.swift Sources/SpeedMonitor.swift \
-  Sources/ProcessIndex.swift Sources/PinStore.swift Sources/PopoverView.swift Tools/main.swift
+  Sources/ProcessIndex.swift Sources/PinStore.swift Sources/NetworkHealth.swift \
+  Sources/PopoverView.swift Tools/main.swift
 /tmp/preview_render
 ```
+
+> `-disable-sandbox`：新版 Swift 的宏插件（`@State` 等）要通过 `sandbox-exec` 拉起 `swift-plugin-server`，在受限环境里 `sandbox_apply` 会被拒，导致 `produced malformed response`。加这个开关即可，`build.sh` 里也已加上。
 
 输出 `/tmp/popover_light.png` 与 `/tmp/popover_dark.png`。

@@ -11,6 +11,7 @@ trap 'rm -f "$BIN" "$BIN.dSYM"' EXIT
 
 swiftc \
   -O \
+  -disable-sandbox \
   -swift-version 5 \
   -target "$ARCH-apple-macos13.0" \
   -o "$BIN" \

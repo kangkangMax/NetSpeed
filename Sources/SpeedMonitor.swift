@@ -217,6 +217,8 @@ final class SpeedMonitor: ObservableObject {
                 let cum = perApp.cumulativeBytes(for: app.pid) ?? (0, 0)
                 let rate = AppRate(pid: app.pid, name: app.name, down: app.down, up: app.up,
                                    totalDown: cum.down, totalUp: cum.up)
+                // 自己的响应探测流量不上榜
+                if Self.isSelf(app) { return nil }
                 // 累计为 0 且当前没流量：没有显示价值
                 if rate.total < 1 && rate.totalBytes == 0 { return nil }
                 // Clash 接口读不到时无法拆分，代理内核自身没流量就不该占一行
@@ -245,6 +247,7 @@ final class SpeedMonitor: ObservableObject {
         var merged: [AppRate] = []
 
         for app in direct {
+            if Self.isSelf(app) { continue }
             var rate = buckets[app.pid] ?? (0, 0)
             if Self.isProxyProcess(app.name) {
                 let own = max(0, app.total - forwarded)
@@ -263,6 +266,7 @@ final class SpeedMonitor: ObservableObject {
 
         // 3. 只在代理侧出现的进程：先用可执行文件路径、再用进程名反查 pid，好拿到图标和 pid
         for item in unmatched {
+            if Self.normalize(item.name) == "netspeed" { continue }
             let cum = proxied.cumulative[item.name] ?? (0, 0)
             if item.down + item.up < 1 && cum.down + cum.up == 0 { continue }
             let pid = Self.pidForExecutable(item.path)
@@ -301,6 +305,11 @@ final class SpeedMonitor: ObservableObject {
     private static func isProxyProcess(_ name: String) -> Bool {
         let key = normalize(name)
         return proxyNames.contains { key.contains($0) }
+    }
+
+    /// NetSpeed 自己每 5 秒一次的响应探测会产生几 KB 流量，不该出现在自己的榜单里
+    private static func isSelf(_ app: AppRate) -> Bool {
+        app.pid == getpid() || normalize(app.name) == "netspeed"
     }
 
     private static func normalize(_ name: String) -> String {
