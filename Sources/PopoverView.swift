@@ -117,18 +117,22 @@ struct PopoverView: View {
         .padding(.bottom, 12)
     }
 
-    /// 响应耗时：和状态栏图标同一个颜色口径（正常 / 偏慢黄 / 异常红）
+    /// 响应耗时：探测目标和读数放一起，颜色与状态栏图标同一口径（正常 / 偏慢黄 / 异常红）
     private var latencyBlock: some View {
         VStack(spacing: 4) {
-            Text("响应")
-                .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(Theme.dim)
-            Text(latencyText)
-                .font(.system(size: 13, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(latencyColor)
+            targetSwitch
+            HStack(spacing: 3) {
+                Text("响应")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(Theme.dim)
+                Text(latencyText)
+                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(latencyColor)
+            }
         }
         .padding(.top, 1)
+        .help("响应延迟，点上面切换探测目标")
     }
 
     private var latencyText: String {
@@ -431,8 +435,12 @@ struct PopoverView: View {
                 .font(.system(size: 9.5, design: .monospaced))
                 .foregroundStyle(Theme.dim)
             Spacer(minLength: 0)
-            targetSwitch
-            Spacer(minLength: 0)
+            if pins.items.isEmpty {
+                Text("悬停行可置顶")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(Theme.dim.opacity(0.8))
+                Spacer(minLength: 0)
+            }
             Button {
                 NSApp.terminate(nil)
             } label: {
@@ -471,8 +479,8 @@ struct PopoverView: View {
             Text(title)
                 .font(.system(size: 9, weight: active ? .semibold : .regular))
                 .foregroundStyle(active ? Color.primary : Theme.dim)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1.5)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1)
                 .background(
                     RoundedRectangle(cornerRadius: 3.5, style: .continuous)
                         .fill(active ? Color(nsColor: .controlBackgroundColor) : Color.clear)
